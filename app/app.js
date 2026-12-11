@@ -382,10 +382,12 @@ function openQtyModal(procId, opts) {
   if (!p) return;
   const log = Store.getLog(UI.entryDate) || { entries: [] };
   const e = log.entries.find(x => x.procId === procId);
-  const cur = p.isHourly ? (e ? e.minutes : 0) : (e ? e.quantity : 0);
+  const isHalf = !!(opts && opts.half);
+  const bk = e ? entryBuckets(e) : { full: 0, half: 0 };
+  const cur = isHalf ? bk.half : bk.full;
   const blankIfEmpty = opts && opts.blankIfEmpty;
-  qtyModalCtx = { procId, isHourly: p.isHourly };
-  document.getElementById('qty-modal-title').textContent = p.isHourly ? 'จำนวนนาที' : 'จำนวน';
+  qtyModalCtx = { procId, isHalf };
+  document.getElementById('qty-modal-title').textContent = (p.isHourly ? 'จำนวนนาที' : 'จำนวน') + (isHalf ? ' · ครึ่งราคา' : '');
   document.getElementById('qty-modal-label').textContent = p.isHourly
     ? `${p.name}`
     : `${p.name} · ${p.unit} — รองรับทศนิยม เช่น 1.5, 2.5`;
@@ -402,9 +404,8 @@ function confirmQtyModal() {
   if (!qtyModalCtx) return;
   const val = parseFloat(document.getElementById('qty-modal-input').value);
   if (isNaN(val) || val < 0) { showToast('กรอกตัวเลขไม่ถูกต้อง'); return; }
-  const { procId, isHourly } = qtyModalCtx;
-  if (isHourly) Store.setEntry(UI.entryDate, procId, 0, val);
-  else Store.setEntry(UI.entryDate, procId, val, 0);
+  const { procId, isHalf } = qtyModalCtx;
+  Store.setEntryBucket(UI.entryDate, procId, isHalf, val);
   closeQtyModal();
   render();
 }

@@ -77,7 +77,6 @@ function saveDB(dbData) {
 const Store = {
   _db: loadDB(),
   isFirebase: !!(db && auth),
-  pendingShare: {}, // procId -> สัดส่วนที่เลือกไว้ก่อนเพิ่มรายการ (เช่น 0.5) ใช้เฉพาะในเซสชันนี้
 
   _persist() { 
     saveDB(this._db); 
@@ -260,38 +259,51 @@ const Store = {
   },
 
   // บันทึกรายการหัตถการ (Optimistic UI - อัปเดตฝั่ง client ทันที และซิงค์เบื้องหลัง)
-  // share = สัดส่วนค่ามือที่ได้ (1 = เต็ม, 0.5 = เข้าเคสกัน 2 คนได้ครึ่งเดียว) — คงค่าเดิมของรายการไว้ตอนปรับจำนวน
-  setEntry(dateStr, procId, quantity, minutes) {
+  // รายการหนึ่งเก็บ "ปริมาณรวม" (quantity/minutes) กับ half = ส่วนที่คิดครึ่งราคา (เคสที่ทำร่วมกัน) — ที่เหลือคิดเต็มราคา
+  // เลยในวันเดียวกันหัตถการเดียวกันผสมเต็ม/ครึ่งได้ เช่น 3 เคส เต็ม 2 ครึ่ง 1
+  // half ไม่ส่งมา = คงสัดส่วนครึ่งเดิมไว้ (ปรับให้ไม่เกินปริมาณรวม)
+  setEntry(dateStr, procId, quantity, minutes, half) {
     const u = this.getActiveUser(); if (!u) return;
     const proc = u.procedures.find(p => p.id === procId);
     if (!proc) return;
-    if (!u.logs[dateStr]) u.logs[dateStr] = { entries: [], note: '', updatedAt: null };
+    const total = proc.isHourly ? (minutes || 0) : (quantity || 0);
     const log = u.logs[dateStr];
-    const qty = quantity || 0, mins = minutes || 0;
-    const idx = log.entries.findIndex(e => e.procId === procId);
-
-    if (qty <= 0 && mins <= 0) {
-      if (idx >= 0) log.entries.splice(idx, 1);
-    } else {
-      // รายการใหม่ใช้สัดส่วนที่เลือกไว้ล่วงหน้าจากรายการหัตถการ (pendingShare) แล้วเคลียร์ทิ้ง — ไม่ให้ค้างไปกับการเพิ่มครั้งหน้า
-      let share = idx >= 0 && log.entries[idx].share ? log.entries[idx].share : 1;
-      if (idx < 0 && this.pendingShare[procId]) { share = this.pendingShare[procId]; delete this.pendingShare[procId]; }
-      const full = proc.isHourly ? (mins / 60) * proc.fee : qty * proc.fee;
-      const entry = { procId, quantity: qty, minutes: mins, feeSnapshot: proc.fee, subtotal: full * share };
-      if (share < 1) entry.share = share;
-      if (idx >= 0) log.entries[idx] = entry; else log.entries.push(entry);
-    }
-    this._commitLog(u, dateStr, log);
+    const cur = log && log.entries.find(e => e.procId === procId);
+    const keepHalf = half === undefined ? (cur ? entryBuckets(cur).half : 0) : half;
+    this._writeEntry(u, dateStr, proc, total, Math.min(Math.max(0, keepHalf), total));
   },
 
-  // ตั้งสัดส่วนค่ามือของรายการที่บันทึกไว้แล้ว (เช่น 0.5 = แชร์กัน 2 คน) แล้วคำนวณยอดใหม่
-  setEntryShare(dateStr, procId, share) {
+  // ตั้งปริมาณของ "ช่อง" เดียว (เต็มราคา หรือ ครึ่งราคา) โดยอีกช่องคงเดิม
+  setEntryBucket(dateStr, procId, isHalf, amount) {
     const u = this.getActiveUser(); if (!u) return;
-    const log = u.logs[dateStr]; if (!log) return;
-    const e = log.entries.find(x => x.procId === procId); if (!e) return;
-    const full = e.minutes > 0 ? (e.minutes / 60) * e.feeSnapshot : e.quantity * e.feeSnapshot;
-    if (share < 1) e.share = share; else delete e.share;
-    e.subtotal = full * (share < 1 ? share : 1);
+    const proc = u.procedures.find(p => p.id === procId);
+    if (!proc) return;
+    const log = u.logs[dateStr];
+    const cur = log && log.entries.find(e => e.procId === procId);
+    const b = cur ? entryBuckets(cur) : { full: 0, half: 0 };
+    const amt = Math.max(0, amount || 0);
+    const full = isHalf ? b.full : amt, half = isHalf ? amt : b.half;
+    this._writeEntry(u, dateStr, proc, full + half, half);
+  },
+
+  _writeEntry(u, dateStr, proc, total, half) {
+    if (!u.logs[dateStr]) u.logs[dateStr] = { entries: [], note: '', updatedAt: null };
+    const log = u.logs[dateStr];
+    const idx = log.entries.findIndex(e => e.procId === proc.id);
+    if (total <= 0) {
+      if (idx >= 0) log.entries.splice(idx, 1);
+    } else {
+      const unit = proc.isHourly ? proc.fee / 60 : proc.fee;
+      const entry = {
+        procId: proc.id,
+        quantity: proc.isHourly ? 0 : total,
+        minutes: proc.isHourly ? total : 0,
+        feeSnapshot: proc.fee,
+        subtotal: unit * ((total - half) + half * 0.5),
+      };
+      if (half > 0) entry.half = half;
+      if (idx >= 0) log.entries[idx] = entry; else log.entries.push(entry);
+    }
     this._commitLog(u, dateStr, log);
   },
 

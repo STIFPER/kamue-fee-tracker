@@ -190,55 +190,55 @@ function renderEntry(root, user) {
       .slice(0, limit);
   }
 
+  // แถวหัตถการ: ปกติเหมือนเดิม (ปุ่ม + นับเคสราคาเต็ม) — ถ้ามีเคสที่ได้ครึ่งราคาให้กดลิงก์ "+ เพิ่มแบบครึ่งราคา"
+  // แล้วจะมีอีกบรรทัดแยกไว้นับเคสครึ่งราคาโดยเฉพาะ ไม่มีสวิตช์โหมดให้สับสนว่ากำลังนับอะไรอยู่
   function procRowHtml(p) {
     const e = log.entries.find(x => x.procId === p.id);
-    const qty = e ? e.quantity : 0, mins = e ? e.minutes : 0;
-    const has = p.isHourly ? mins > 0 : qty > 0;
-    const countLabel = p.isHourly ? (mins + '′') : String(qty);
-    const half = e ? !!(e.share && e.share < 1) : Store.pendingShare[p.id] === 0.5;
+    const b = e ? entryBuckets(e) : { total: 0, full: 0, half: 0 };
+    const num = n => p.isHourly ? (n + '′') : String(roundQty(n));
     const feeLabel = p.isHourly ? `<span class="baht">฿</span>${p.fee} · ต่อชั่วโมง` : `<span class="baht">฿</span>${p.fee} · ${p.unit}`;
+    const ctrl = (isHalf, cnt) => cnt > 0 ? `
+          <div class="stepper">
+            <button data-dec="${p.id}" data-half="${isHalf ? 1 : 0}">−</button>
+            <span class="count" data-qty="${p.id}" data-half="${isHalf ? 1 : 0}" title="แตะเพื่อพิมพ์จำนวนเอง">${num(cnt)}</span>
+            <button class="plus" data-inc="${p.id}" data-half="${isHalf ? 1 : 0}">+</button>
+          </div>` : `<button class="add-btn" data-add="${p.id}" data-half="${isHalf ? 1 : 0}">เพิ่ม +</button>`;
+    if (b.half > 0) {
+      return `
+      <div class="proc-row proc-row-split">
+        <div class="proc-info">
+          <div class="proc-name">${escapeHtml(p.name)}</div>
+          <div class="proc-fee">${feeLabel}</div>
+        </div>
+        <div class="proc-line"><span class="bucket-tag">เต็มราคา</span>${ctrl(false, b.full)}</div>
+        <div class="proc-line"><span class="bucket-tag half">ครึ่งราคา</span>${ctrl(true, b.half)}</div>
+      </div>`;
+    }
     return `
       <div class="proc-row">
         <div class="proc-info">
           <div class="proc-name">${escapeHtml(p.name)}</div>
           <div class="proc-fee">${feeLabel}</div>
-          <div class="share-seg" role="group" aria-label="ราคาค่ามือ">
-            <button data-sharemode="${p.id}" data-half="0" class="${half ? '' : 'on'}" aria-pressed="${!half}">เต็มราคา</button>
-            <button data-sharemode="${p.id}" data-half="1" class="${half ? 'on' : ''}" aria-pressed="${half}">ครึ่งราคา</button>
-          </div>
+          <button class="bucket-add" data-add="${p.id}" data-half="1">+ เพิ่มแบบครึ่งราคา</button>
         </div>
-        ${has ? `
-          <div class="stepper">
-            <button data-dec="${p.id}">−</button>
-            <span class="count" data-qty="${p.id}" title="แตะเพื่อพิมพ์จำนวนเอง">${countLabel}</span>
-            <button class="plus" data-inc="${p.id}">+</button>
-          </div>` : `<button class="add-btn" data-add="${p.id}">เพิ่ม +</button>`}
+        ${ctrl(false, b.full)}
       </div>`;
   }
 
   // ผูก event ของปุ่ม +/-/เพิ่ม/พิมพ์จำนวนเอง แบบ scoped ต่อ container ที่ระบุ
   // เรียกซ้ำได้ทุกครั้งที่สร้าง DOM ใหม่เฉพาะจุด (เช่นตอนรีเฟรชผลค้นหา) โดยไม่ผูกซ้ำที่อื่น
   function bindStepperEvents(container) {
-    container.querySelectorAll('[data-inc]').forEach(b => b.addEventListener('click', () => stepValue(b.getAttribute('data-inc'), 1)));
-    container.querySelectorAll('[data-dec]').forEach(b => b.addEventListener('click', () => stepValue(b.getAttribute('data-dec'), -1)));
+    const isHalf = el => el.getAttribute('data-half') === '1';
+    container.querySelectorAll('[data-inc]').forEach(b => b.addEventListener('click', () => stepValue(b.getAttribute('data-inc'), 1, isHalf(b))));
+    container.querySelectorAll('[data-dec]').forEach(b => b.addEventListener('click', () => stepValue(b.getAttribute('data-dec'), -1, isHalf(b))));
     container.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => {
       const procId = b.getAttribute('data-add');
       const p = procIndex[procId];
       // cc/unit (และ OR รายชั่วโมง) พิมพ์จำนวนเองได้เลย — ส่วนหน่วยนับเป็นชิ้น (เคส/ครั้ง/กล่อง/ขวด) ใช้ +1 แบบเดิม
-      if (p.isHourly || p.preciseQty) openQtyModal(procId, { blankIfEmpty: true });
-      else stepValue(procId, 1);
+      if (p.isHourly || p.preciseQty) openQtyModal(procId, { blankIfEmpty: true, half: isHalf(b) });
+      else stepValue(procId, 1, isHalf(b));
     }));
-    container.querySelectorAll('[data-qty]').forEach(el => el.addEventListener('click', () => openQtyModal(el.getAttribute('data-qty'))));
-    // เลือก เต็มราคา/ครึ่งราคา ได้ที่แถวหัตถการเลย — ถ้ามีรายการอยู่แล้วเปลี่ยนทันที ถ้ายังไม่มีจะใช้ตอนกดเพิ่ม
-    container.querySelectorAll('[data-sharemode]').forEach(b => b.addEventListener('click', () => {
-      const procId = b.getAttribute('data-sharemode');
-      const wantHalf = b.getAttribute('data-half') === '1';
-      const e = log.entries.find(x => x.procId === procId);
-      if (e) Store.setEntryShare(UI.entryDate, procId, wantHalf ? 0.5 : 1);
-      else if (wantHalf) Store.pendingShare[procId] = 0.5;
-      else delete Store.pendingShare[procId];
-      rerender();
-    }));
+    container.querySelectorAll('[data-qty]').forEach(el => el.addEventListener('click', () => openQtyModal(el.getAttribute('data-qty'), { half: isHalf(el) })));
   }
 
   // อัปเดตเฉพาะรายการหัตถการ + label ผลลัพธ์ + ปุ่มหมวดหมู่ที่ active โดยไม่แตะช่องค้นหาเลย
@@ -307,23 +307,30 @@ function renderEntry(root, user) {
           </div>
           ${!hasItems ? '<div class="ledger-empty">ยังไม่มีรายการ<br>เลือกหัตถการที่ทำวันนี้เพื่อเริ่มบันทึก</div>' : log.entries.map(e => {
             const p = procIndex[e.procId]; if (!p) return '';
-            const detail = entryDetailHtml(e, p, false);
-            const half = !!(e.share && e.share < 1);
-            return `
-              <div class="ledger-item">
-                <div style="min-width:0;flex:1">
-                  <div class="ledger-name">${escapeHtml(p.name)}</div>
-                  <div class="ledger-detail" data-qty="${p.id}" style="cursor:pointer;text-decoration:underline;text-decoration-style:dotted" title="แตะเพื่อพิมพ์จำนวนเอง">${detail}</div>
-                  <div class="share-seg" role="group" aria-label="ราคาค่ามือ">
-                    <button data-sharemode="${p.id}" data-half="0" class="${half ? '' : 'on'}" aria-pressed="${!half}">เต็มราคา</button>
-                    <button data-sharemode="${p.id}" data-half="1" class="${half ? 'on' : ''}" aria-pressed="${half}">ครึ่งราคา</button>
-                  </div>
+            const b = entryBuckets(e);
+            // หนึ่งบรรทัดต่อหนึ่งแบบราคา (เต็มราคา / ครึ่งราคา) บอกจำนวนกับเงินของบรรทัดนั้นชัดๆ แก้แยกกันได้
+            const unit = e.feeSnapshot / (p.isHourly ? 60 : 1);
+            const bucketRow = (isHalf, amt) => `
+              <div class="bucket-row">
+                <div class="bucket-info">
+                  <span class="bucket-tag${isHalf ? ' half' : ''}">${isHalf ? 'ครึ่งราคา' : 'เต็มราคา'}</span>
+                  <span class="ledger-detail" data-qty="${p.id}" data-half="${isHalf ? 1 : 0}" style="cursor:pointer;text-decoration:underline;text-decoration-style:dotted" title="แตะเพื่อพิมพ์จำนวนเอง">${entryAmountText(p, amt)}</span>
+                  <span class="bucket-money">${fmtMoney(amt * unit * (isHalf ? 0.5 : 1))}</span>
                 </div>
                 <div class="ledger-controls">
-                  <button data-dec="${p.id}">−</button>
-                  <button class="plus" data-inc="${p.id}">+</button>
-                  <span class="ledger-sub">${moneySpan('entry-item-' + p.id, e.subtotal)}</span>
+                  <button data-dec="${p.id}" data-half="${isHalf ? 1 : 0}">−</button>
+                  <button class="plus" data-inc="${p.id}" data-half="${isHalf ? 1 : 0}">+</button>
                 </div>
+              </div>`;
+            return `
+              <div class="ledger-item ledger-multi">
+                <div class="ledger-head">
+                  <div class="ledger-name">${escapeHtml(p.name)}</div>
+                </div>
+                ${b.full > 0 ? bucketRow(false, b.full) : ''}
+                ${b.half > 0 ? bucketRow(true, b.half) : ''}
+                ${b.half === 0 ? `<button class="bucket-add" data-add="${p.id}" data-half="1">+ เพิ่มแบบครึ่งราคา</button>` : ''}
+                ${b.full === 0 ? `<button class="bucket-add" data-add="${p.id}" data-half="0">+ เพิ่มแบบเต็มราคา</button>` : ''}
               </div>`;
           }).join('')}
           <div class="ledger-total-row">
@@ -336,18 +343,13 @@ function renderEntry(root, user) {
     </div>
   `;
 
-  function stepValue(procId, delta) {
+  function stepValue(procId, delta, half) {
     const p = procIndex[procId];
     const e = log.entries.find(x => x.procId === procId);
-    if (p.isHourly) {
-      const cur = e ? e.minutes : 0;
-      const next = Math.max(0, cur + delta * 30);
-      Store.setEntry(UI.entryDate, procId, 0, next);
-    } else {
-      const cur = e ? e.quantity : 0;
-      const next = Math.max(0, roundQty(cur + delta));
-      Store.setEntry(UI.entryDate, procId, next, 0);
-    }
+    const b = e ? entryBuckets(e) : { full: 0, half: 0 };
+    const cur = half ? b.half : b.full;
+    const next = Math.max(0, roundQty(cur + delta * (p.isHourly ? 30 : 1)));
+    Store.setEntryBucket(UI.entryDate, procId, !!half, next);
     rerender();
   }
 
@@ -370,10 +372,7 @@ function renderEntry(root, user) {
   document.getElementById('btn-today').addEventListener('click', () => { UI.entryDate = toDateStr(new Date()); rerender(); });
   const dupBtn = document.getElementById('btn-duplicate');
   if (dupBtn) dupBtn.addEventListener('click', () => {
-    for (const e of yesterdayLog.entries) {
-      Store.setEntry(UI.entryDate, e.procId, e.quantity, e.minutes);
-      if (e.share && e.share < 1) Store.setEntryShare(UI.entryDate, e.procId, e.share);
-    }
+    for (const e of yesterdayLog.entries) Store.setEntry(UI.entryDate, e.procId, e.quantity, e.minutes, entryBuckets(e).half);
     showToast('ทำซ้ำเมื่อวานแล้ว');
     rerender();
   });
@@ -381,19 +380,24 @@ function renderEntry(root, user) {
   if (hasItems) saveBtn.addEventListener('click', () => { showToast('✓ บันทึกแล้ว'); navigate('dashboard'); });
 }
 
-// ข้อความรายละเอียดบรรทัดรายการ — อ่านง่ายแบบแอป เช่น "2 เคส", "1 ชม. 30 นาที" และป้าย "ครึ่งราคา" เมื่อทำร่วมกัน
-// (ราคาต่อหน่วยดูได้ที่แถวหัตถการอยู่แล้ว ส่วนยอดรวมของรายการอยู่ด้านขวา จึงไม่ต้องโชว์สูตรคูณ)
-function entryDetailHtml(e, p, withBadge = true) {
-  let text;
+// ข้อความปริมาณแบบอ่านง่าย เช่น "2 เคส", "1 ชม. 30 นาที", "2.5 cc" (ราคาต่อหน่วยดูได้ที่แถวหัตถการ ยอดรวมอยู่ด้านขวา จึงไม่โชว์สูตรคูณ)
+function entryAmountText(p, amt) {
   if (p.isHourly) {
-    const m = Math.round(e.minutes), h = Math.floor(m / 60), r = m % 60;
-    text = (h ? `${h} ชม.` : '') + (h && r ? ' ' : '') + (r || !h ? `${r} นาที` : '');
-  } else {
-    const unit = String(p.unit || '').replace(/^\s*1\s*/, '').trim();
-    text = `${e.quantity}${unit ? ' ' + unit : ''}`;
+    const m = Math.round(amt), h = Math.floor(m / 60), r = m % 60;
+    return (h ? `${h} ชม.` : '') + (h && r ? ' ' : '') + (r || !h ? `${r} นาที` : '');
   }
-  const half = withBadge && e.share && e.share < 1 ? ' <span class="half-badge">ครึ่งราคา</span>' : '';
-  return text + half;
+  const unit = String(p.unit || '').replace(/^\s*1\s*/, '').trim();
+  return `${roundQty(amt)}${unit ? ' ' + unit : ''}`;
+}
+
+// ข้อความรายละเอียดของรายการในประวัติ — ถ้ามีส่วนที่คิดครึ่งราคาจะต่อท้ายด้วยป้าย (ครึ่งทั้งหมด หรือระบุจำนวนที่ครึ่ง)
+function entryDetailHtml(e, p) {
+  const b = entryBuckets(e);
+  let badge = '';
+  if (b.half > 0) badge = b.half >= b.total
+    ? ' <span class="half-badge">ครึ่งราคา</span>'
+    : ` <span class="half-badge">ครึ่งราคา ${entryAmountText(p, b.half)}</span>`;
+  return entryAmountText(p, b.total) + badge;
 }
 
 function roundQty(n) { return Math.round(n * 100) / 100; }
@@ -691,13 +695,13 @@ function renderReports(root, user) {
 
 function exportMonthCsv(year, month, logs, procIndex) {
   const monthStart = new Date(year, month, 1), monthEnd = new Date(year, month + 1, 0);
-  const rows = [['วันที่', 'หมวด', 'หัตถการ', 'จำนวน', 'นาที', 'ค่ามือ/หน่วย', 'รวม']];
+  const rows = [['วันที่', 'หมวด', 'หัตถการ', 'จำนวน', 'นาที', 'ค่ามือ/หน่วย', 'ส่วนที่คิดครึ่งราคา', 'รวม']];
   let cur = new Date(monthStart);
   while (cur <= monthEnd) {
     const log = logs[toDateStr(cur)];
     if (log) for (const e of log.entries) {
       const p = procIndex[e.procId];
-      rows.push([toDateStr(cur), p ? p.categoryKey : '', p ? p.name : e.procId, e.quantity, e.minutes, e.feeSnapshot, e.subtotal]);
+      rows.push([toDateStr(cur), p ? p.categoryKey : '', p ? p.name : e.procId, e.quantity, e.minutes, e.feeSnapshot, entryBuckets(e).half, e.subtotal]);
     }
     cur = addDays(cur, 1);
   }

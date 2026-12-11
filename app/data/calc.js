@@ -44,6 +44,17 @@ function addDays(d, n) {
   return r;
 }
 
+// ปริมาณทั้งหมดของรายการ (นาทีสำหรับ OR รายชั่วโมง ไม่งั้นเป็นจำนวน) และส่วนที่คิดครึ่งราคา
+// รองรับข้อมูลรุ่นแรกที่เก็บเป็น share=0.5 ทั้งรายการ (นับว่าครึ่งราคาทั้งหมด)
+function entryBuckets(e) {
+  const total = e.minutes > 0 ? e.minutes : (e.quantity || 0);
+  let half = 0;
+  if (typeof e.half === 'number') half = e.half;
+  else if (e.share && e.share < 1) half = total;
+  half = Math.max(0, Math.min(half, total));
+  return { total, half, full: total - half };
+}
+
 function logTotal(log, proceduresById) {
   if (!log) return 0;
   let t = 0;
