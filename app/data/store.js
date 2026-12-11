@@ -77,6 +77,7 @@ function saveDB(dbData) {
 const Store = {
   _db: loadDB(),
   isFirebase: !!(db && auth),
+  pendingShare: {}, // procId -> สัดส่วนที่เลือกไว้ก่อนเพิ่มรายการ (เช่น 0.5) ใช้เฉพาะในเซสชันนี้
 
   _persist() { 
     saveDB(this._db); 
@@ -259,6 +260,7 @@ const Store = {
   },
 
   // บันทึกรายการหัตถการ (Optimistic UI - อัปเดตฝั่ง client ทันที และซิงค์เบื้องหลัง)
+  // share = สัดส่วนค่ามือที่ได้ (1 = เต็ม, 0.5 = เข้าเคสกัน 2 คนได้ครึ่งเดียว) — คงค่าเดิมของรายการไว้ตอนปรับจำนวน
   setEntry(dateStr, procId, quantity, minutes) {
     const u = this.getActiveUser(); if (!u) return;
     const proc = u.procedures.find(p => p.id === procId);
@@ -267,23 +269,41 @@ const Store = {
     const log = u.logs[dateStr];
     const qty = quantity || 0, mins = minutes || 0;
     const idx = log.entries.findIndex(e => e.procId === procId);
-    
+
     if (qty <= 0 && mins <= 0) {
       if (idx >= 0) log.entries.splice(idx, 1);
     } else {
-      const subtotal = proc.isHourly ? (mins / 60) * proc.fee : qty * proc.fee;
-      const entry = { procId, quantity: qty, minutes: mins, feeSnapshot: proc.fee, subtotal };
+      // รายการใหม่ใช้สัดส่วนที่เลือกไว้ล่วงหน้าจากรายการหัตถการ (pendingShare) แล้วเคลียร์ทิ้ง — ไม่ให้ค้างไปกับการเพิ่มครั้งหน้า
+      let share = idx >= 0 && log.entries[idx].share ? log.entries[idx].share : 1;
+      if (idx < 0 && this.pendingShare[procId]) { share = this.pendingShare[procId]; delete this.pendingShare[procId]; }
+      const full = proc.isHourly ? (mins / 60) * proc.fee : qty * proc.fee;
+      const entry = { procId, quantity: qty, minutes: mins, feeSnapshot: proc.fee, subtotal: full * share };
+      if (share < 1) entry.share = share;
       if (idx >= 0) log.entries[idx] = entry; else log.entries.push(entry);
     }
-    
+    this._commitLog(u, dateStr, log);
+  },
+
+  // ตั้งสัดส่วนค่ามือของรายการที่บันทึกไว้แล้ว (เช่น 0.5 = แชร์กัน 2 คน) แล้วคำนวณยอดใหม่
+  setEntryShare(dateStr, procId, share) {
+    const u = this.getActiveUser(); if (!u) return;
+    const log = u.logs[dateStr]; if (!log) return;
+    const e = log.entries.find(x => x.procId === procId); if (!e) return;
+    const full = e.minutes > 0 ? (e.minutes / 60) * e.feeSnapshot : e.quantity * e.feeSnapshot;
+    if (share < 1) e.share = share; else delete e.share;
+    e.subtotal = full * (share < 1 ? share : 1);
+    this._commitLog(u, dateStr, log);
+  },
+
+  _commitLog(u, dateStr, log) {
     const now = new Date().toISOString();
     log.updatedAt = now;
-    
+
     const isLogEmpty = log.entries.length === 0;
     if (isLogEmpty) {
       delete u.logs[dateStr];
     }
-    
+
     this._persist();
 
     // ซิงค์ประวัติรายวันไปยัง Firestore ในเบื้องหลัง

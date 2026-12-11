@@ -195,12 +195,17 @@ function renderEntry(root, user) {
     const qty = e ? e.quantity : 0, mins = e ? e.minutes : 0;
     const has = p.isHourly ? mins > 0 : qty > 0;
     const countLabel = p.isHourly ? (mins + '′') : String(qty);
+    const half = e ? !!(e.share && e.share < 1) : Store.pendingShare[p.id] === 0.5;
     const feeLabel = p.isHourly ? `<span class="baht">฿</span>${p.fee} · ต่อชั่วโมง` : `<span class="baht">฿</span>${p.fee} · ${p.unit}`;
     return `
       <div class="proc-row">
         <div class="proc-info">
           <div class="proc-name">${escapeHtml(p.name)}</div>
           <div class="proc-fee">${feeLabel}</div>
+          <div class="share-seg" role="group" aria-label="ราคาค่ามือ">
+            <button data-sharemode="${p.id}" data-half="0" class="${half ? '' : 'on'}" aria-pressed="${!half}">เต็มราคา</button>
+            <button data-sharemode="${p.id}" data-half="1" class="${half ? 'on' : ''}" aria-pressed="${half}">ครึ่งราคา</button>
+          </div>
         </div>
         ${has ? `
           <div class="stepper">
@@ -224,6 +229,16 @@ function renderEntry(root, user) {
       else stepValue(procId, 1);
     }));
     container.querySelectorAll('[data-qty]').forEach(el => el.addEventListener('click', () => openQtyModal(el.getAttribute('data-qty'))));
+    // เลือก เต็มราคา/ครึ่งราคา ได้ที่แถวหัตถการเลย — ถ้ามีรายการอยู่แล้วเปลี่ยนทันที ถ้ายังไม่มีจะใช้ตอนกดเพิ่ม
+    container.querySelectorAll('[data-sharemode]').forEach(b => b.addEventListener('click', () => {
+      const procId = b.getAttribute('data-sharemode');
+      const wantHalf = b.getAttribute('data-half') === '1';
+      const e = log.entries.find(x => x.procId === procId);
+      if (e) Store.setEntryShare(UI.entryDate, procId, wantHalf ? 0.5 : 1);
+      else if (wantHalf) Store.pendingShare[procId] = 0.5;
+      else delete Store.pendingShare[procId];
+      rerender();
+    }));
   }
 
   // อัปเดตเฉพาะรายการหัตถการ + label ผลลัพธ์ + ปุ่มหมวดหมู่ที่ active โดยไม่แตะช่องค้นหาเลย
@@ -292,12 +307,17 @@ function renderEntry(root, user) {
           </div>
           ${!hasItems ? '<div class="ledger-empty">ยังไม่มีรายการ<br>เลือกหัตถการที่ทำวันนี้เพื่อเริ่มบันทึก</div>' : log.entries.map(e => {
             const p = procIndex[e.procId]; if (!p) return '';
-            const detail = p.isHourly ? `${Math.round(e.minutes)} นาที · <span class="baht">฿</span>${e.feeSnapshot}/ชม` : `${e.quantity} × <span class="baht">฿</span>${e.feeSnapshot}`;
+            const detail = entryDetailHtml(e, p, false);
+            const half = !!(e.share && e.share < 1);
             return `
               <div class="ledger-item">
                 <div style="min-width:0;flex:1">
                   <div class="ledger-name">${escapeHtml(p.name)}</div>
                   <div class="ledger-detail" data-qty="${p.id}" style="cursor:pointer;text-decoration:underline;text-decoration-style:dotted" title="แตะเพื่อพิมพ์จำนวนเอง">${detail}</div>
+                  <div class="share-seg" role="group" aria-label="ราคาค่ามือ">
+                    <button data-sharemode="${p.id}" data-half="0" class="${half ? '' : 'on'}" aria-pressed="${!half}">เต็มราคา</button>
+                    <button data-sharemode="${p.id}" data-half="1" class="${half ? 'on' : ''}" aria-pressed="${half}">ครึ่งราคา</button>
+                  </div>
                 </div>
                 <div class="ledger-controls">
                   <button data-dec="${p.id}">−</button>
@@ -350,12 +370,30 @@ function renderEntry(root, user) {
   document.getElementById('btn-today').addEventListener('click', () => { UI.entryDate = toDateStr(new Date()); rerender(); });
   const dupBtn = document.getElementById('btn-duplicate');
   if (dupBtn) dupBtn.addEventListener('click', () => {
-    for (const e of yesterdayLog.entries) Store.setEntry(UI.entryDate, e.procId, e.quantity, e.minutes);
+    for (const e of yesterdayLog.entries) {
+      Store.setEntry(UI.entryDate, e.procId, e.quantity, e.minutes);
+      if (e.share && e.share < 1) Store.setEntryShare(UI.entryDate, e.procId, e.share);
+    }
     showToast('ทำซ้ำเมื่อวานแล้ว');
     rerender();
   });
   const saveBtn = document.getElementById('btn-save-day');
   if (hasItems) saveBtn.addEventListener('click', () => { showToast('✓ บันทึกแล้ว'); navigate('dashboard'); });
+}
+
+// ข้อความรายละเอียดบรรทัดรายการ — อ่านง่ายแบบแอป เช่น "2 เคส", "1 ชม. 30 นาที" และป้าย "ครึ่งราคา" เมื่อทำร่วมกัน
+// (ราคาต่อหน่วยดูได้ที่แถวหัตถการอยู่แล้ว ส่วนยอดรวมของรายการอยู่ด้านขวา จึงไม่ต้องโชว์สูตรคูณ)
+function entryDetailHtml(e, p, withBadge = true) {
+  let text;
+  if (p.isHourly) {
+    const m = Math.round(e.minutes), h = Math.floor(m / 60), r = m % 60;
+    text = (h ? `${h} ชม.` : '') + (h && r ? ' ' : '') + (r || !h ? `${r} นาที` : '');
+  } else {
+    const unit = String(p.unit || '').replace(/^\s*1\s*/, '').trim();
+    text = `${e.quantity}${unit ? ' ' + unit : ''}`;
+  }
+  const half = withBadge && e.share && e.share < 1 ? ' <span class="half-badge">ครึ่งราคา</span>' : '';
+  return text + half;
 }
 
 function roundQty(n) { return Math.round(n * 100) / 100; }
@@ -444,7 +482,7 @@ function renderHistory(root, user) {
       <div class="day-detail-list">
         ${selectedLog.entries.length === 0 ? '<div class="ledger-empty">ไม่มีรายการในวันนี้</div>' : selectedLog.entries.map(e => {
           const p = procIndex[e.procId]; if (!p) return '';
-          const detail = p.isHourly ? `${Math.round(e.minutes)} นาที · <span class="baht">฿</span>${e.feeSnapshot}/ชม` : `${e.quantity} × <span class="baht">฿</span>${e.feeSnapshot}`;
+          const detail = entryDetailHtml(e, p);
           return `
             <div class="day-detail-item">
               <div style="min-width:0;flex:1">
